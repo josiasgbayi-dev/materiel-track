@@ -26,12 +26,32 @@ async function loadSupabaseLibrary(){
  }
  throw new Error('Impossible de charger la bibliothèque Supabase. Vérifie la connexion Internet et recharge la page.');
 }
+let recoverySessionReady=false;
 async function start(){
  const btn=$('loginBtn');btn.disabled=true;$('loginMsg').textContent='Initialisation de la connexion…';
- try{const lib=await loadSupabaseLibrary();db=lib.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{detectSessionInUrl:true,persistSession:true,autoRefreshToken:true}});
- db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){showRecoveryPanel();}});
- const {data,error}=await db.auth.getSession();if(error)throw error;$('loginMsg').textContent='Prêt. Tu peux te connecter.';if(data.session)await enter(data.session.user);}
- catch(e){$('loginMsg').textContent='Initialisation impossible : '+(e.message||String(e));}
+ try{
+  const lib=await loadSupabaseLibrary();
+  db=lib.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{detectSessionInUrl:true,persistSession:true,autoRefreshToken:true,flowType:'pkce'}});
+  db.auth.onAuthStateChange((event,session)=>{
+   if(event==='PASSWORD_RECOVERY'){
+    recoverySessionReady=!!session;
+    if(session)showRecoveryPanel();
+    else $('recoveryMsg').textContent='Le lien de récupération ne contient pas de session valide. Demande un nouveau lien.';
+   }
+  });
+  const {data,error}=await db.auth.getSession();
+  if(error)throw error;
+  if(data.session){
+   const isRecovery=new URLSearchParams(location.hash.slice(1)).get('type')==='recovery' || new URLSearchParams(location.search).get('type')==='recovery';
+   if(isRecovery){recoverySessionReady=true;showRecoveryPanel();}
+   else { $('loginMsg').textContent='Session reconnue. Chargement…'; await enter(data.session.user); }
+  }else{
+   $('loginMsg').textContent='Prêt. Tu peux te connecter.';
+   const params=new URLSearchParams(location.search);
+   const hashParams=new URLSearchParams(location.hash.replace(/^#/,'').replace(/^\//,''));
+   if(params.has('error_description')||hashParams.has('error_description')) $('loginMsg').textContent='Lien invalide ou expiré. Demande un nouveau lien de réinitialisation.';
+  }
+ }catch(e){$('loginMsg').textContent='Initialisation impossible : '+(e.message||String(e));}
  finally{btn.disabled=false;}
 }
 $('loginBtn').addEventListener('click',async()=>{
@@ -44,57 +64,39 @@ $('loginBtn').addEventListener('click',async()=>{
  catch(e){out.textContent='Erreur de connexion : '+(e.message||String(e));}
  finally{btn.disabled=false;btn.textContent='Se connecter';}
 });
-
 function showRecoveryPanel(){
- $('forgotPanel').classList.add('hidden');
- $('loginBtn').classList.add('hidden');
- $('password').parentElement.classList.add('hidden');
- $('email').parentElement.classList.add('hidden');
- $('forgotBtn').classList.add('hidden');
- $('recoveryPanel').classList.remove('hidden');
- $('loginMsg').textContent='Lien de récupération reconnu. Choisis ton nouveau mot de passe.';
+ $('forgotPanel').classList.add('hidden');$('loginBtn').classList.add('hidden');
+ $('password').parentElement.classList.add('hidden');$('email').parentElement.classList.add('hidden');$('forgotBtn').classList.add('hidden');
+ $('recoveryPanel').classList.remove('hidden');$('loginMsg').textContent='Lien de récupération reconnu. Choisis ton nouveau mot de passe.';
 }
-$('forgotBtn').addEventListener('click',()=>{
- $('forgotPanel').classList.toggle('hidden');
- $('forgotEmail').value=$('email').value.trim();
- $('forgotMsg').textContent='';
-});
+$('forgotBtn').addEventListener('click',()=>{$('forgotPanel').classList.toggle('hidden');$('forgotEmail').value=$('email').value.trim();$('forgotMsg').textContent='';});
 $('sendRecoveryBtn').addEventListener('click',async()=>{
  const email=$('forgotEmail').value.trim(),out=$('forgotMsg'),btn=$('sendRecoveryBtn');
- if(!db){out.textContent='Connexion Supabase non initialisée.';return;}
- if(!email){out.textContent='Saisis ton adresse e-mail.';return;}
+ if(!db){out.textContent='Connexion Supabase non initialisée.';return;}if(!email){out.textContent='Saisis ton adresse e-mail.';return;}
  btn.disabled=true;out.textContent='Envoi du lien…';
- try{
-  const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:'https://materiel-track.pages.dev/'});
-  if(error)throw error;
-  out.textContent='Si cette adresse correspond à un compte, un e-mail de réinitialisation vient d’être envoyé. Vérifie aussi les courriers indésirables.';
- }catch(e){out.textContent='Erreur : '+(e.message||String(e));}
- finally{btn.disabled=false;}
+ try{const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:window.location.origin+'/'});if(error)throw error;
+  out.textContent='Si cette adresse correspond à un compte, un e-mail de réinitialisation vient d’être envoyé. Ouvre le message le plus récent et utilise son lien.';
+ }catch(e){out.textContent='Erreur : '+(e.message||String(e));}finally{btn.disabled=false;}
 });
 $('savePasswordBtn').addEventListener('click',async()=>{
  const p=$('newPassword').value,c=$('confirmPassword').value,out=$('recoveryMsg'),btn=$('savePasswordBtn');
- if(p.length<8){out.textContent='Choisis un mot de passe d’au moins 8 caractères.';return;}
- if(p!==c){out.textContent='Les deux mots de passe ne correspondent pas.';return;}
- btn.disabled=true;out.textContent='Enregistrement…';
+ if(p.length<8){out.textContent='Choisis un mot de passe d’au moins 8 caractères.';return;}if(p!==c){out.textContent='Les deux mots de passe ne correspondent pas.';return;}
+ btn.disabled=true;out.textContent='Vérification de la session de récupération…';
  try{
-  const {error}=await db.auth.updateUser({password:p});
-  if(error)throw error;
-  out.textContent='Mot de passe modifié. Tu peux maintenant te connecter.';
-  $('recoveryPanel').classList.add('hidden');
-  $('loginBtn').classList.remove('hidden');
-  $('email').parentElement.classList.remove('hidden');
-  $('password').parentElement.classList.remove('hidden');
-  $('forgotBtn').classList.remove('hidden');
-  $('password').value='';
-  await db.auth.signOut();
+  const {data,error:sessionError}=await db.auth.getSession();if(sessionError)throw sessionError;
+  if(!data.session){recoverySessionReady=false;throw new Error('Session de récupération absente ou expirée. Retourne à Connexion, puis demande un nouveau lien et ouvre le message le plus récent.');}
+  recoverySessionReady=true;out.textContent='Enregistrement du nouveau mot de passe…';
+  const {error}=await db.auth.updateUser({password:p});if(error)throw error;
+  out.textContent='Mot de passe modifié avec succès. Tu peux maintenant te connecter.';
+  $('recoveryPanel').classList.add('hidden');$('loginBtn').classList.remove('hidden');$('email').parentElement.classList.remove('hidden');$('password').parentElement.classList.remove('hidden');$('forgotBtn').classList.remove('hidden');$('password').value='';
+  await db.auth.signOut();recoverySessionReady=false;
  }catch(e){out.textContent='Impossible de modifier le mot de passe : '+(e.message||String(e));}
  finally{btn.disabled=false;}
 });
-
 $('password').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('logout').onclick=async()=>{if(db)await db.auth.signOut();location.reload()};
 $('nav').onclick=e=>{let b=e.target.closest('[data-page]');if(b)show(b.dataset.page)};
-async function enter(u){user=u;let {data,error}=await db.from('profiles').select('id,full_name,active,roles(code,name)').eq('id',u.id).single();if(error||!data||!data.active){$('loginMsg').textContent=error?.message||'Profil inactif ou introuvable';await db.auth.signOut();return}profile=data;role=data.roles?.code||'';$('loginScreen').classList.add('hidden');$('app').classList.remove('hidden');$('userLabel').textContent=(data.full_name||u.email)+' · '+(data.roles?.name||role);await base();await refresh()}
+async function enter(u){user=u;let {data,error}=await db.from('profiles').select('id,full_name,active,role_id').eq('id',u.id).single();if(error||!data||!data.active){$('loginMsg').textContent=error?.message||'Profil inactif ou introuvable';return}const rr=await db.from('roles').select('code,name').eq('id',data.role_id).single();if(rr.error||!rr.data){$('loginMsg').textContent='Profil chargé, mais lecture du rôle impossible : '+(rr.error?.message||'rôle introuvable')+'. Vérifie les droits SELECT sur public.roles dans Supabase.';return}profile=data;role=rr.data.code||'';$('loginScreen').classList.add('hidden');$('app').classList.remove('hidden');$('userLabel').textContent=(data.full_name||u.email)+' · '+(rr.data.name||role);await base();await refresh()}
 async function base(){let [a,b,c]=await Promise.all([db.from('sites').select('id,code,name,manager_id,status').order('name'),db.from('warehouses').select('id,code,name,warehouse_type,active').eq('active',true).order('name'),db.from('items').select('id,code,designation,tracking_mode,unit,active').eq('active',true).order('designation')]);if(!a.error)sites=a.data||[];if(!b.error)warehouses=b.data||[];if(!c.error)items=c.data||[]}
 async function refresh(){await Promise.all([loadDocs(),loadTransfers(),loadHistory()]);dashboard()}
 function show(p){document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));$(p).classList.remove('hidden');document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x.dataset.page===p));if(p==='approvals')approvals();if(p==='warehouse')warehousePage();if(p==='receipts')receiptsPage();if(p==='history')loadHistory();if(p==='transfers')loadTransfers()}
