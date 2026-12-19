@@ -27,6 +27,8 @@ async function loadSupabaseLibrary(){
  throw new Error('Impossible de charger la bibliothèque Supabase. Vérifie la connexion Internet et recharge la page.');
 }
 let recoverySessionReady=false;
+// Mode temporaire pour terminer une récupération déjà ouverte dans le navigateur.
+const forceRecoveryMode=new URLSearchParams(window.location.search).get('complete-recovery')==='1';
 async function start(){
  const btn=$('loginBtn');btn.disabled=true;$('loginMsg').textContent='Initialisation de la connexion…';
  try{
@@ -42,7 +44,7 @@ async function start(){
   const {data,error}=await db.auth.getSession();
   if(error)throw error;
   if(data.session){
-   const isRecovery=new URLSearchParams(location.hash.slice(1)).get('type')==='recovery' || new URLSearchParams(location.search).get('type')==='recovery';
+   const isRecovery=forceRecoveryMode || new URLSearchParams(location.hash.slice(1)).get('type')==='recovery' || new URLSearchParams(location.search).get('type')==='recovery';
    if(isRecovery){recoverySessionReady=true;showRecoveryPanel();}
    else { $('loginMsg').textContent='Session reconnue. Chargement…'; await enter(data.session.user); }
   }else{
