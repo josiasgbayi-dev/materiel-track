@@ -31,7 +31,7 @@ async function start(){
  const btn=$('loginBtn');btn.disabled=true;$('loginMsg').textContent='Initialisation de la connexion…';
  try{
   const lib=await loadSupabaseLibrary();
-  db=lib.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{detectSessionInUrl:true,persistSession:true,autoRefreshToken:true,flowType:'pkce'}});
+  db=lib.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{detectSessionInUrl:true,persistSession:true,autoRefreshToken:true,flowType:'implicit'}});
   db.auth.onAuthStateChange((event,session)=>{
    if(event==='PASSWORD_RECOVERY'){
     recoverySessionReady=!!session;
