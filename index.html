@@ -296,22 +296,37 @@ function addRLine(){let d=document.createElement('div');d.className='line';d.inn
 async function saveRequest(){let lines=[...document.querySelectorAll('.rItem')].map((e,i)=>({item_id:e.value,quantity:Number(document.querySelectorAll('.rQty')[i].value)}));if(!lines.length||lines.some(x=>!x.item_id||!(x.quantity>0)))return msg('Vérifiez les articles et quantités',true);let {data,error}=await db.rpc('create_stock_request',{p_site_id:$('rSite').value,p_source_warehouse_id:null,p_notes:$('rNotes').value||null,p_lines:lines});if(error)return msg(error.message,true);let r=await db.rpc('submit_stock_request',{p_document_id:data});if(r.error)return msg('Demande créée mais non soumise : '+r.error.message,true);closeModal();msg('Demande soumise pour validation.');await refresh();show('requests')}
 async function loadTransfers(){
  const host=$('transfersTable');
- const {data,error}=await db.from('asset_transfer_requests').select('id,request_number,source_site_id,source_warehouse_id,destination_site_id,destination_warehouse_id,status,notes,created_at,requested_by,asset_transfer_lines(id,item_unit_id,status,condition_at_dispatch,condition_at_receipt)').order('created_at',{ascending:false}).limit(150);
- if(error){host.innerHTML=`<div class="notice error">${esc(error.message)}</div>`;return}
- transfers=data||[];
- const unitIds=[...new Set(transfers.flatMap(t=>(t.asset_transfer_lines||[]).map(l=>l.item_unit_id).filter(Boolean)))];
- let unitMap=new Map();
- if(unitIds.length){
-  const {data:unitRows,error:unitError}=await db.from('item_units').select('id,asset_code,serial_number,condition_status,item_id').in('id',unitIds);
-  if(unitError){host.innerHTML=`<div class="notice error">Demandes chargées, mais lecture des équipements impossible : ${esc(unitError.message)}</div>`;return}
-  const itemIds=[...new Set((unitRows||[]).map(u=>u.item_id).filter(Boolean))];let itemMap=new Map();
-  if(itemIds.length){const ir=await db.from('items').select('id,designation').in('id',itemIds);if(!ir.error)itemMap=new Map((ir.data||[]).map(i=>[i.id,i.designation]));}
-  unitMap=new Map((unitRows||[]).map(u=>[u.id,{...u,designation:itemMap.get(u.item_id)||'Équipement'}]));
+ // Les détails sensibles (codes des unités et libellés des lieux) sont lus
+ // par une RPC SECURITY DEFINER qui applique elle-même les droits d'accès.
+ const {data,error}=await db.rpc('get_asset_transfer_display_v1');
+ if(error){host.innerHTML=`<div class="notice error">Chargement des transferts impossible : ${esc(error.message)}</div>`;return}
+ const rows=data||[];
+ const grouped=new Map();
+ for(const r of rows){
+  if(!grouped.has(r.transfer_id)) grouped.set(r.transfer_id,{
+   id:r.transfer_id,request_number:r.request_number,source_site_id:r.source_site_id,
+   source_warehouse_id:r.source_warehouse_id,destination_site_id:r.destination_site_id,
+   destination_warehouse_id:r.destination_warehouse_id,source_name:r.source_name,
+   destination_name:r.destination_name,status:r.status,created_at:r.created_at,
+   asset_transfer_lines:[]
+  });
+  if(r.line_id) grouped.get(r.transfer_id).asset_transfer_lines.push({
+   id:r.line_id,item_unit_id:r.item_unit_id,status:r.line_status,
+   item_units:{asset_code:r.asset_code,serial_number:r.serial_number,
+    designation:r.designation,condition_status:r.condition_status}
+  });
  }
- for(const t of transfers)t.asset_transfer_lines=(t.asset_transfer_lines||[]).map(l=>({...l,item_units:unitMap.get(l.item_unit_id)||null}));
+ transfers=[...grouped.values()];
  const canCreate=['responsable_chantier','admin','direction','delegue'].includes(role);
  $('newTransferBtn')?.classList.toggle('hidden',!canCreate);
- host.innerHTML=transfers.length?`<div class="table-wrap"><table><thead><tr><th>Référence</th><th>Origine</th><th>Destination</th><th>Équipements</th><th>Statut</th><th>Action</th></tr></thead><tbody>${transfers.map(t=>`<tr><td>${esc(t.request_number||t.id.slice(0,8))}</td><td>${esc(loc(t.source_site_id,t.source_warehouse_id))}</td><td>${esc(loc(t.destination_site_id,t.destination_warehouse_id))}</td><td>${(t.asset_transfer_lines||[]).map(l=>`${esc(l.item_units?.designation||'Équipement')} · ${esc(l.item_units?.asset_code||l.item_units?.serial_number||'Code non renseigné')}`).join('<br>')}</td><td>${pill(t.status)}</td><td>${transferButtons(t)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Aucun transfert.</div>';
+ const locationName=(t,side)=>{
+  const name=side==='source'?t.source_name:t.destination_name;
+  if(name)return name;
+  const sid=side==='source'?t.source_site_id:t.destination_site_id;
+  const wid=side==='source'?t.source_warehouse_id:t.destination_warehouse_id;
+  return loc(sid,wid);
+ };
+ host.innerHTML=transfers.length?`<div class="table-wrap"><table><thead><tr><th>Référence</th><th>Origine</th><th>Destination</th><th>Équipements</th><th>Statut</th><th>Action</th></tr></thead><tbody>${transfers.map(t=>`<tr><td>${esc(t.request_number||t.id.slice(0,8))}</td><td>${esc(locationName(t,'source'))}</td><td>${esc(locationName(t,'destination'))}</td><td>${(t.asset_transfer_lines||[]).map(l=>`${esc(l.item_units?.designation||'Équipement')} · ${esc(l.item_units?.asset_code||l.item_units?.serial_number||'Code non renseigné')}`).join('<br>')}</td><td>${pill(t.status)}</td><td>${transferButtons(t)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Aucun transfert.</div>';
  dashboard();
 }
 function loc(s,w){return s?(sites.find(x=>x.id===s)?.name||'Site'):(w?(warehouses.find(x=>x.id===w)?.name||'Magasin'):'—')}
