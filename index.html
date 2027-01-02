@@ -318,7 +318,7 @@ async function saveTransfer(){
  const sourceType=$('sType').value,destType=$('dType').value;
  const sourceId=sourceType==='site'?$('sSite').value:$('sWh').value,destId=destType==='site'?$('dSite').value:$('dWh').value;
  if(sourceType===destType&&sourceId===destId)return msg('La destination doit être différente de l’origine.',true);
- const args={p_source_site_id:sourceType==='site'?sourceId:null,p_source_warehouse_id:sourceType==='warehouse'?sourceId:null,p_destination_site_id:destType==='site'?destId:null,p_destination_warehouse_id:destType==='warehouse'?destId:null,p_lines:ids.map(item_unit_id=>({item_unit_id})),p_notes:$('tNotes').value||null};
+ const args={p_source_site_id:sourceType==='site'?sourceId:null,p_source_warehouse_id:sourceType==='warehouse'?sourceId:null,p_destination_site_id:destType==='site'?destId:null,p_destination_warehouse_id:destType==='warehouse'?destId:null,p_lines:ids,p_notes:$('tNotes').value||null};
  const {error}=await db.rpc('create_asset_transfer_request',args);if(error)return msg(error.message,true);closeModal();msg('Demande de transfert soumise.');await loadTransfers();
 }
 async function decideTransfer(id,decision){let comments=prompt('Commentaire (facultatif) :')||null;let {error}=await db.rpc('decide_asset_transfer',{p_request_id:id,p_decision:decision,p_comments:comments});if(error)return msg(error.message,true);msg('Décision enregistrée.');await loadTransfers()}
