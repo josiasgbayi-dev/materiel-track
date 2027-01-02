@@ -11,7 +11,7 @@
 <section id="approvals" class="page hidden"><div class="head"><div><h1>Validations</h1><span class="muted">Décisions de la Direction ou du délégataire habilité.</span></div></div><div class="panel"><div id="approvalsTable">Chargement…</div></div></section>
 <section id="warehouse" class="page hidden"><div class="head"><div><h1>Opérations magasin</h1><span class="muted">Préparation et sortie des demandes approuvées.</span></div></div><div class="notice">Les sorties sont enregistrées par le magasinier. Les contrôles de stock sont effectués par Supabase.</div><div class="panel"><div id="warehouseTable">Chargement…</div></div></section>
 <section id="receipts" class="page hidden"><div class="head"><div><h1>Réceptions sur site</h1><span class="muted">Confirmation des quantités et équipements réellement reçus.</span></div></div><div class="panel"><div id="receiptsTable">Chargement…</div></div></section>
-<section id="transfers" class="page hidden"><div class="head"><div><h1>Retours & transferts</h1><span class="muted">Transfert d'équipements entre sites et magasins.</span></div><button class="primary" onclick="transferModal()">＋ Nouveau transfert</button></div><div class="panel"><div id="transfersTable">Chargement…</div></div></section>
+<section id="transfers" class="page hidden"><div class="head"><div><h1>Retours & transferts</h1><span class="muted">Transfert d'équipements entre sites et magasins.</span></div><button id="newTransferBtn" class="primary" onclick="transferModal()">＋ Nouveau transfert</button></div><div class="panel"><div id="transfersTable">Chargement…</div></div></section>
 <section id="sites" class="page hidden">
 <div class="head"><div><h1>Gestion des chantiers</h1><span class="muted">Création, suivi, suspension et réactivation des chantiers NIKOLA.</span></div><button id="newSiteBtn" class="primary" onclick="siteModal()">＋ Nouveau chantier</button></div>
 <div class="notice">Les codes sont générés automatiquement. Un chantier terminé conserve son historique et peut être réactivé.</div>
@@ -294,32 +294,77 @@ function modal(html){$('modalHost').innerHTML=`<div class="modalback" onclick="i
 function requestModal(){let so=sites.filter(s=>s.status==='active').map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join(''),io=items.map(i=>`<option value="${i.id}">${esc(i.designation)} (${esc(i.code)})</option>`).join('');modal(`<h2>Nouvelle demande</h2><div class="field"><label>Site destinataire</label><select id="rSite">${so}</select><small>Le magasin source sera attribué par la Direction lors de la validation.</small></div><div class="field"><label>Articles</label><div id="rLines"></div><button class="secondary" onclick="addRLine()">＋ Ajouter un article</button></div><div class="field"><label>Observations</label><textarea id="rNotes"></textarea></div><button class="primary" onclick="saveRequest()">Créer et soumettre</button>`);window.itemOptions=io;addRLine()}
 function addRLine(){let d=document.createElement('div');d.className='line';d.innerHTML=`<div class="field"><label>Article</label><select class="rItem">${window.itemOptions}</select></div><div class="field"><label>Quantité</label><input class="rQty" type="number" min="0.001" step="0.001" value="1"></div><button class="danger" onclick="this.parentElement.remove()">Retirer</button>`;$('rLines').appendChild(d)}
 async function saveRequest(){let lines=[...document.querySelectorAll('.rItem')].map((e,i)=>({item_id:e.value,quantity:Number(document.querySelectorAll('.rQty')[i].value)}));if(!lines.length||lines.some(x=>!x.item_id||!(x.quantity>0)))return msg('Vérifiez les articles et quantités',true);let {data,error}=await db.rpc('create_stock_request',{p_site_id:$('rSite').value,p_source_warehouse_id:null,p_notes:$('rNotes').value||null,p_lines:lines});if(error)return msg(error.message,true);let r=await db.rpc('submit_stock_request',{p_document_id:data});if(r.error)return msg('Demande créée mais non soumise : '+r.error.message,true);closeModal();msg('Demande soumise pour validation.');await refresh();show('requests')}
-async function loadTransfers(){let {data,error}=await db.from('asset_transfer_requests').select('id,request_number,source_site_id,source_warehouse_id,destination_site_id,destination_warehouse_id,status,notes,created_at,requested_by,asset_transfer_lines(id,item_unit_id,status,condition_at_dispatch,condition_at_receipt,item_units(serial_number,asset_code,condition_status,items(designation)))').order('created_at',{ascending:false}).limit(150);if(error){$('transfersTable').innerHTML=`<div class="notice error">${esc(error.message)}</div>`;return}transfers=data||[];$('transfersTable').innerHTML=transfers.length?`<div class="table-wrap"><table><thead><tr><th>Référence</th><th>Origine</th><th>Destination</th><th>Équipements</th><th>Statut</th><th>Action</th></tr></thead><tbody>${transfers.map(t=>`<tr><td>${esc(t.request_number||t.id.slice(0,8))}</td><td>${esc(loc(t.source_site_id,t.source_warehouse_id))}</td><td>${esc(loc(t.destination_site_id,t.destination_warehouse_id))}</td><td>${(t.asset_transfer_lines||[]).map(l=>`${esc(l.item_units?.items?.designation||'Équipement')} · ${esc(l.item_units?.asset_code||l.item_units?.serial_number||'Code non renseigné')}`).join('<br>')}</td><td>${pill(t.status)}</td><td>${transferButtons(t)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Aucun transfert.</div>';dashboard()}
+async function loadTransfers(){
+ const host=$('transfersTable');
+ const {data,error}=await db.from('asset_transfer_requests').select('id,request_number,source_site_id,source_warehouse_id,destination_site_id,destination_warehouse_id,status,notes,created_at,requested_by,asset_transfer_lines(id,item_unit_id,status,condition_at_dispatch,condition_at_receipt)').order('created_at',{ascending:false}).limit(150);
+ if(error){host.innerHTML=`<div class="notice error">${esc(error.message)}</div>`;return}
+ transfers=data||[];
+ const unitIds=[...new Set(transfers.flatMap(t=>(t.asset_transfer_lines||[]).map(l=>l.item_unit_id).filter(Boolean)))];
+ let unitMap=new Map();
+ if(unitIds.length){
+  const {data:unitRows,error:unitError}=await db.from('item_units').select('id,asset_code,serial_number,condition_status,item_id').in('id',unitIds);
+  if(unitError){host.innerHTML=`<div class="notice error">Demandes chargées, mais lecture des équipements impossible : ${esc(unitError.message)}</div>`;return}
+  const itemIds=[...new Set((unitRows||[]).map(u=>u.item_id).filter(Boolean))];let itemMap=new Map();
+  if(itemIds.length){const ir=await db.from('items').select('id,designation').in('id',itemIds);if(!ir.error)itemMap=new Map((ir.data||[]).map(i=>[i.id,i.designation]));}
+  unitMap=new Map((unitRows||[]).map(u=>[u.id,{...u,designation:itemMap.get(u.item_id)||'Équipement'}]));
+ }
+ for(const t of transfers)t.asset_transfer_lines=(t.asset_transfer_lines||[]).map(l=>({...l,item_units:unitMap.get(l.item_unit_id)||null}));
+ const canCreate=['responsable_chantier','admin','direction','delegue'].includes(role);
+ $('newTransferBtn')?.classList.toggle('hidden',!canCreate);
+ host.innerHTML=transfers.length?`<div class="table-wrap"><table><thead><tr><th>Référence</th><th>Origine</th><th>Destination</th><th>Équipements</th><th>Statut</th><th>Action</th></tr></thead><tbody>${transfers.map(t=>`<tr><td>${esc(t.request_number||t.id.slice(0,8))}</td><td>${esc(loc(t.source_site_id,t.source_warehouse_id))}</td><td>${esc(loc(t.destination_site_id,t.destination_warehouse_id))}</td><td>${(t.asset_transfer_lines||[]).map(l=>`${esc(l.item_units?.designation||'Équipement')} · ${esc(l.item_units?.asset_code||l.item_units?.serial_number||'Code non renseigné')}`).join('<br>')}</td><td>${pill(t.status)}</td><td>${transferButtons(t)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Aucun transfert.</div>';
+ dashboard();
+}
 function loc(s,w){return s?(sites.find(x=>x.id===s)?.name||'Site'):(w?(warehouses.find(x=>x.id===w)?.name||'Magasin'):'—')}
 function transferButtons(t){if(t.status==='pending_approval'&&direction())return `<button class="success" onclick="decideTransfer('${t.id}','approved')">Approuver</button> <button class="danger" onclick="decideTransfer('${t.id}','rejected')">Rejeter</button>`;if(t.status==='approved'&&store())return `<button class="primary" onclick="dispatchTransfer('${t.id}')">Confirmer départ</button>`;if(t.status==='in_transit'&&(store()||direction()))return `<button class="primary" onclick="receiveTransfer('${t.id}')">Confirmer réception</button>`;return'—'}
 let transferUnits=[];
-function transferModal(){let ss=sites.filter(s=>s.status==='active').map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join(''),ww=warehouses.filter(w=>w.active===true).map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('');modal(`<h2>Demande de retour / transfert</h2><div class="grid2"><div class="field"><label>Origine</label><select id="sType" onchange="toggleLoc();loadTransferUnits()"><option value="site">Site</option><option value="warehouse">Magasin</option></select><select id="sSite" onchange="loadTransferUnits()">${ss}</select><select id="sWh" class="hidden" onchange="loadTransferUnits()">${ww}</select></div><div class="field"><label>Destination</label><select id="dType" onchange="toggleLoc()"><option value="warehouse">Magasin</option><option value="site">Site</option></select><select id="dWh"><option value="">${ww?'Choisir un magasin':'Aucun magasin actif chargé'}</option>${ww}</select><select id="dSite" class="hidden">${ss}</select></div></div><div class="field"><label>Équipements à transférer</label><div id="transferUnitList" class="panel"><span class="muted">Chargement des équipements disponibles…</span></div></div><div class="field"><label>Motif / observations</label><textarea id="tNotes"></textarea></div><button class="primary" onclick="saveTransfer()">Soumettre pour validation</button>`);toggleLoc();loadTransferUnits()}
-function toggleLoc(){$('sSite').classList.toggle('hidden',$('sType').value!=='site');$('sWh').classList.toggle('hidden',$('sType').value!=='warehouse');$('dSite').classList.toggle('hidden',$('dType').value!=='site');$('dWh').classList.toggle('hidden',$('dType').value!=='warehouse');if($('sType').value==='site'&&$('dType').value==='site'&&$('sSite').value===$('dSite').value)$('dSite').selectedIndex=-1;if($('sType').value==='warehouse'&&$('dType').value==='warehouse'&&$('sWh').value===$('dWh').value)$('dWh').selectedIndex=-1}
+function transferModal(){
+ const activeSites=sites.filter(s=>s.status==='active');
+ const activeWh=warehouses.filter(w=>w.active===true);
+ const isManager=role==='responsable_chantier';
+ const mySites=activeSites.filter(s=>s.manager_id===user?.id);
+ if(isManager&&!mySites.length)return msg('Aucun chantier actif ne vous est attribué. Contactez la Direction.',true);
+ const sourceSites=isManager?mySites:activeSites;
+ const ss=sourceSites.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+ const ww=activeWh.map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('');
+ const sourceType=isManager?'site':'site';
+ modal(`<h2>Demande de retour / transfert</h2><div class="notice">Choisissez les équipements présents à l’origine. La Direction validera la destination avant tout mouvement physique.</div><div class="grid2"><div class="field"><label>Origine</label><select id="sType" ${isManager?'disabled':''} onchange="toggleLoc();refreshTransferDestinations();loadTransferUnits()"><option value="site" selected>Site</option><option value="warehouse">Magasin</option></select><select id="sSite" onchange="refreshTransferDestinations();loadTransferUnits()">${ss}</select><select id="sWh" class="hidden" onchange="refreshTransferDestinations();loadTransferUnits()">${ww}</select></div><div class="field"><label>Destination</label><select id="dType" onchange="refreshTransferDestinations()"><option value="warehouse">Magasin</option><option value="site">Site</option></select><select id="dWh"></select><select id="dSite" class="hidden"></select></div></div><div class="field"><label>Équipements à transférer</label><div id="transferUnitList" class="panel"><span class="muted">Chargement des équipements disponibles…</span></div></div><div class="field"><label>Motif / observations</label><textarea id="tNotes"></textarea></div><button class="primary" onclick="saveTransfer()">Soumettre pour validation</button>`);
+ if(isManager)$('sType').value='site';
+ refreshTransferDestinations();toggleLoc();loadTransferUnits();
+}
+function refreshTransferDestinations(){
+ const st=$('sType')?.value, sid=st==='site'?$('sSite').value:$('sWh').value;
+ if(!$('dType'))return;
+ const destType=$('dType').value;
+ const siteOpts=sites.filter(s=>s.status==='active'&&!(st==='site'&&s.id===sid)).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+ const whOpts=warehouses.filter(w=>w.active===true&&!(st==='warehouse'&&w.id===sid)).map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('');
+ $('dSite').innerHTML=siteOpts||'<option value="">Aucun autre chantier actif</option>';
+ $('dWh').innerHTML=whOpts||'<option value="">Aucun autre magasin actif</option>';
+ toggleLoc();
+}
+function toggleLoc(){if(!$('sType'))return;$('sSite').classList.toggle('hidden',$('sType').value!=='site');$('sWh').classList.toggle('hidden',$('sType').value!=='warehouse');$('dSite').classList.toggle('hidden',$('dType').value!=='site');$('dWh').classList.toggle('hidden',$('dType').value!=='warehouse')}
 async function loadTransferUnits(){
  const host=$('transferUnitList');if(!host)return;
  host.innerHTML='<span class="muted">Chargement des équipements disponibles…</span>';transferUnits=[];
  const isSite=$('sType').value==='site',sourceId=isSite?$('sSite').value:$('sWh').value;
  if(!sourceId){host.innerHTML='<span class="muted">Sélectionnez un lieu d’origine.</span>';return}
- let query=db.from('item_units').select('id,asset_code,serial_number,condition_status,items(designation)').order('asset_code');
+ let query=db.from('item_units').select('id,asset_code,serial_number,condition_status,item_id').order('asset_code');
  query=isSite?query.eq('assigned_site_id',sourceId):query.eq('warehouse_id',sourceId);
  const {data,error}=await query;
  if(error){host.innerHTML=`<div class="notice error">${esc(error.message)}</div>`;return}
- transferUnits=data||[];
- host.innerHTML=transferUnits.length?transferUnits.map(u=>`<label style="display:flex;gap:9px;align-items:center;padding:8px;border-bottom:1px solid var(--line);font-weight:400"><input type="checkbox" class="transfer-unit" value="${esc(u.id)}"><span><b>${esc(u.asset_code||u.serial_number||'Code non renseigné')}</b><br><small class="muted">${esc(u.items?.designation||'Équipement')} · État : ${esc(u.condition_status||'Non renseigné')}</small></span></label>`).join(''):'<span class="muted">Aucun équipement disponible à cette origine.</span>';
+ const rows=data||[],itemIds=[...new Set(rows.map(u=>u.item_id).filter(Boolean))];let itemMap=new Map();
+ if(itemIds.length){const ir=await db.from('items').select('id,designation').in('id',itemIds);if(!ir.error)itemMap=new Map((ir.data||[]).map(i=>[i.id,i.designation]));}
+ transferUnits=rows.map(u=>({...u,designation:itemMap.get(u.item_id)||'Équipement'}));
+ host.innerHTML=transferUnits.length?transferUnits.map(u=>`<label style="display:flex;gap:9px;align-items:center;padding:8px;border-bottom:1px solid var(--line);font-weight:400"><input type="checkbox" class="transfer-unit" value="${esc(u.id)}"><span><b>${esc(u.asset_code||u.serial_number||'Code non renseigné')}</b><br><small class="muted">${esc(u.designation)} · État : ${esc(u.condition_status||'Non renseigné')}</small></span></label>`).join(''):'<span class="muted">Aucun équipement disponible à cette origine.</span>';
 }
 async function saveTransfer(){
  const ids=[...document.querySelectorAll('.transfer-unit:checked')].map(e=>e.value);
  if(!ids.length)return msg('Sélectionnez au moins un équipement par son code matériel.',true);
  const sourceType=$('sType').value,destType=$('dType').value;
  const sourceId=sourceType==='site'?$('sSite').value:$('sWh').value,destId=destType==='site'?$('dSite').value:$('dWh').value;
+ if(!sourceId||!destId)return msg('Sélectionnez une origine et une destination actives.',true);
  if(sourceType===destType&&sourceId===destId)return msg('La destination doit être différente de l’origine.',true);
  const args={p_source_site_id:sourceType==='site'?sourceId:null,p_source_warehouse_id:sourceType==='warehouse'?sourceId:null,p_destination_site_id:destType==='site'?destId:null,p_destination_warehouse_id:destType==='warehouse'?destId:null,p_lines:ids,p_notes:$('tNotes').value||null};
- const {error}=await db.rpc('create_asset_transfer_request',args);if(error)return msg(error.message,true);closeModal();msg('Demande de transfert soumise.');await loadTransfers();
+ const {error}=await db.rpc('create_asset_transfer_request',args);if(error)return msg(error.message,true);closeModal();msg('Demande de transfert soumise à la Direction.');await loadTransfers();
 }
 async function decideTransfer(id,decision){let comments=prompt('Commentaire (facultatif) :')||null;let {error}=await db.rpc('decide_asset_transfer',{p_request_id:id,p_decision:decision,p_comments:comments});if(error)return msg(error.message,true);msg('Décision enregistrée.');await loadTransfers()}
 async function dispatchTransfer(id){if(!confirm('Confirmer le départ de tous les équipements ?'))return;let {error}=await db.rpc('dispatch_asset_transfer',{p_request_id:id});if(error)return msg(error.message,true);msg('Départ confirmé.');await loadTransfers();await loadHistory()}
