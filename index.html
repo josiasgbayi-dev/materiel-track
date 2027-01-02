@@ -326,7 +326,7 @@ async function loadTransfers(){
   const wid=side==='source'?t.source_warehouse_id:t.destination_warehouse_id;
   return loc(sid,wid);
  };
- host.innerHTML=transfers.length?`<div class="table-wrap"><table><thead><tr><th>Référence</th><th>Origine</th><th>Destination</th><th>Équipements et état</th><th>Statut</th><th>Action</th></tr></thead><tbody>${transfers.map(t=>`<tr><td>${esc(t.request_number||t.id.slice(0,8))}</td><td>${esc(locationName(t,'source'))}</td><td>${esc(locationName(t,'destination'))}</td><td>${(t.asset_transfer_lines||[]).map(l=>{const u=l.item_units||{};const code=u.asset_code||u.serial_number||'Code non renseigné';const condition=({new:'Neuf',good:'Bon état',fair:'État moyen',damaged:'Endommagé',out_of_service:'Hors service'})[u.condition_status]||u.condition_status||'État non renseigné';return `<div style="margin:3px 0 7px"><b>${esc(u.designation||'Équipement')}</b><br><span>${esc(code)}</span><br><small class="muted">État : ${esc(condition)}</small></div>`}).join('')}</td><td>${pill(t.status)}</td><td>${transferButtons(t)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Aucun transfert.</div>';
+ host.innerHTML=transfers.length?`<div class="table-wrap"><table><thead><tr><th>Référence</th><th>Origine</th><th>Destination</th><th>Équipements</th><th>Statut</th><th>Action</th></tr></thead><tbody>${transfers.map(t=>`<tr><td>${esc(t.request_number||t.id.slice(0,8))}</td><td>${esc(locationName(t,'source'))}</td><td>${esc(locationName(t,'destination'))}</td><td>${(t.asset_transfer_lines||[]).map(l=>`${esc(l.item_units?.designation||'Équipement')} · ${esc(l.item_units?.asset_code||l.item_units?.serial_number||'Code non renseigné')}`).join('<br>')}</td><td>${pill(t.status)}</td><td>${transferButtons(t)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Aucun transfert.</div>';
  dashboard();
 }
 function loc(s,w){return s?(sites.find(x=>x.id===s)?.name||'Site'):(w?(warehouses.find(x=>x.id===w)?.name||'Magasin'):'—')}
@@ -386,17 +386,19 @@ async function dispatchTransfer(id){if(!confirm('Confirmer le départ de tous le
 async function receiveTransfer(id){let notes=prompt('Observation de réception (facultatif) :')||null;let {error}=await db.rpc('receive_asset_transfer',{p_request_id:id,p_conditions:{},p_notes:notes});if(error)return msg(error.message,true);msg('Réception confirmée.');await loadTransfers();await loadHistory()}
 async function loadHistory(){
  $('historyTable').innerHTML='Chargement de l’historique…';
- const [docsRes,receiptsRes,movesRes,eventsRes,receiptLinesRes]=await Promise.all([
+ const [docsRes,receiptsRes,movesRes,eventsRes,receiptLinesRes,transferReqRes]=await Promise.all([
   db.from('stock_documents').select('id,document_number,document_type,status,site_id,source_warehouse_id,destination_warehouse_id,created_at,updated_at,sites(name),stock_document_lines(requested_quantity,dispatched_quantity,received_quantity,items(designation,unit))').order('created_at',{ascending:false}).limit(200),
   db.from('stock_site_receipts').select('id,document_id,site_id,received_by,notes,created_at,sites(name)').order('created_at',{ascending:false}).limit(200),
   db.from('stock_movements').select('id,document_line_id,item_id,warehouse_id,movement_direction,quantity,movement_type,performed_by,created_at,items(designation,unit),warehouses(name)').order('created_at',{ascending:false}).limit(200),
   db.from('asset_transfer_events').select('id,request_id,item_unit_id,event_type,source_site_id,source_warehouse_id,destination_site_id,destination_warehouse_id,performed_by,condition_status,notes,created_at').order('created_at',{ascending:false}).limit(200),
-  db.from('stock_site_receipt_lines').select('receipt_id,quantity,document_line_id').limit(500)
+  db.from('stock_site_receipt_lines').select('receipt_id,quantity,document_line_id').limit(500),
+  db.from('asset_transfer_requests').select('id,request_number,asset_transfer_lines(item_unit_id,item_units(asset_code,serial_number,items(designation)))').limit(300)
  ]);
  const errs=[docsRes,receiptsRes,movesRes,eventsRes,receiptLinesRes].filter(x=>x.error);
  if(errs.length)console.warn('Certaines sources de l’historique sont indisponibles:',errs.map(x=>x.error.message));
- const docs=docsRes.data||[],receipts=receiptsRes.data||[],moves=movesRes.data||[],events=eventsRes.data||[],receiptLines=receiptLinesRes.data||[];
+ const docs=docsRes.data||[],receipts=receiptsRes.data||[],moves=movesRes.data||[],events=eventsRes.data||[],receiptLines=receiptLinesRes.data||[],transferRequests=transferReqRes.data||[];
  const docMap=new Map(docs.map(d=>[d.id,d]));
+ const transferMap=new Map(transferRequests.map(t=>[t.id,t]));
  const qtyByReceipt=new Map();for(const l of receiptLines)qtyByReceipt.set(l.receipt_id,(qtyByReceipt.get(l.receipt_id)||0)+Number(l.quantity||0));
  let rows=[];
  for(const d of docs){
@@ -408,7 +410,14 @@ async function loadHistory(){
  }
  for(const r of receipts){const d=docMap.get(r.document_id);rows.push({at:r.created_at,type:'Réception chantier',ref:d?.document_number||r.document_id?.slice(0,8)||'—',place:r.sites?.name||sites.find(s=>s.id===r.site_id)?.name||'—',detail:`Quantité réceptionnée : ${qtyByReceipt.has(r.id)?qtyByReceipt.get(r.id):'détail non disponible'}${r.notes?' · '+r.notes:''}`});}
  for(const m of moves){rows.push({at:m.created_at,type:`Mouvement de stock · ${m.movement_type||m.movement_direction||'Mouvement'}`,ref:m.id.slice(0,8),place:m.warehouses?.name||warehouses.find(w=>w.id===m.warehouse_id)?.name||'—',detail:`${m.items?.designation||'Article'} : ${m.movement_direction==='out'?'−':m.movement_direction==='in'?'+':''}${m.quantity} ${m.items?.unit||''}`});}
- for(const e of events){rows.push({at:e.created_at,type:({request_created:'Transfert créé',approved:'Transfert approuvé',rejected:'Transfert rejeté',dispatched:'Transfert expédié',received:'Transfert réceptionné',cancelled:'Transfert annulé'})[e.event_type]||e.event_type,ref:e.request_id?.slice(0,8)||'—',place:`${loc(e.source_site_id,e.source_warehouse_id)} → ${loc(e.destination_site_id,e.destination_warehouse_id)}`,detail:`Équipement ${'Équipement suivi dans le système'} · État : ${e.condition_status||'—'}${e.notes?' · '+e.notes:''}`});}
+ for(const e of events){
+  const tr=transferMap.get(e.request_id);
+  const line=(tr?.asset_transfer_lines||[]).find(x=>x.item_unit_id===e.item_unit_id);
+  const unit=line?.item_units;
+  const unitLabel=unit?.asset_code||unit?.serial_number||'Équipement';
+  const designation=unit?.items?.designation||'Désignation non renseignée';
+  rows.push({at:e.created_at,type:({request_created:'Transfert créé',approved:'Transfert approuvé',rejected:'Transfert rejeté',dispatched:'Transfert expédié',received:'Transfert réceptionné',cancelled:'Transfert annulé'})[e.event_type]||e.event_type,ref:tr?.request_number||e.request_id?.slice(0,8)||'—',place:`${loc(e.source_site_id,e.source_warehouse_id)} → ${loc(e.destination_site_id,e.destination_warehouse_id)}`,detail:`${unitLabel} · ${designation} · État : ${e.condition_status||'—'}${e.notes?' · '+e.notes:''}`});
+ }
  rows.sort((a,b)=>new Date(b.at||0)-new Date(a.at||0));rows=rows.slice(0,500);
  if(!rows.length){$('historyTable').innerHTML=errs.length?`<div class="notice error">Aucun événement récupéré. Vérifie les droits de lecture Supabase : ${esc(errs.map(x=>x.error.message).join(' | '))}</div>`:'<div class="empty">Aucun événement enregistré.</div>';return;}
  $('historyTable').innerHTML=`${errs.length?`<div class="notice">Certaines catégories d’événements n’ont pas pu être chargées : ${esc(errs.map(x=>x.error.message).join(' | '))}</div>`:''}<div class="table-wrap"><table><thead><tr><th>Date</th><th>Événement</th><th>Référence</th><th>Chantier / magasin / trajet</th><th>Détails</th></tr></thead><tbody>${rows.map(e=>`<tr><td>${date(e.at)}</td><td>${esc(e.type)}</td><td>${esc(e.ref)}</td><td>${esc(e.place)}</td><td>${esc(e.detail)}</td></tr>`).join('')}</tbody></table></div>`;
